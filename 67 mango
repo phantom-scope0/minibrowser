@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Mini Browser (Online)</title>
+<style>
+  :root{--accent:#2463f0}
+  body{margin:0;font-family:Inter,system-ui,Segoe UI,Arial;background:#f6f8fb}
+  header{display:flex;align-items:center;padding:8px;background:#fff;border-bottom:1px solid #e6eef8;gap:8px}
+  #tabs{display:flex;gap:6px;align-items:center;overflow:auto}
+  .tab{padding:6px 10px;border-radius:8px;background:#eef3ff;cursor:pointer;display:flex;align-items:center;gap:8px}
+  .tab.active{background:var(--accent);color:#fff}
+  .tab .close{background:transparent;border:0;color:inherit;cursor:pointer}
+  #controls{display:flex;gap:6px;align-items:center;flex:1;min-width:0}
+  input[type="text"]{flex:1;padding:8px;border-radius:8px;border:1px solid #dbeafe;min-width:0}
+  button{padding:8px 10px;border-radius:8px;border:0;background:var(--accent);color:#fff;cursor:pointer}
+  button.ghost{background:#fff;color:var(--accent);border:1px solid #dbeafe}
+  main{display:flex;height:calc(100vh - 68px);gap:12px;padding:12px;box-sizing:border-box}
+  #left{flex:1;display:flex;flex-direction:column;border-radius:8px;overflow:hidden;background:#fff;border:1px solid #e6eef8}
+  #iframeArea{flex:1;position:relative;background:#fff}
+  iframe{width:100%;height:100%;border:0;display:block}
+  #overlay{position:fixed;left:50%;top:16%;transform:translateX(-50%);background:rgba(0,0,0,.8);color:#fff;padding:8px 12px;border-radius:8px;display:none;z-index:9999}
+  .muted{color:#6b7280;font-size:13px}
+  @media(max-width:900px){main{flex-direction:column}}
+</style>
+</head>
+<body>
+<header>
+  <div id="tabs"><button id="newTab" class="tab">+ New</button></div>
+  <div id="controls">
+    <button id="back" class="ghost">◀</button>
+    <button id="forward" class="ghost">▶</button>
+    <button id="reload" class="ghost">⟳</button>
+    <input id="url" placeholder="Enter a URL (e.g. example.com or https://example.com)" />
+    <button id="go">Open</button>
+    <button id="popout" class="ghost">Pop Out</button>
+  </div>
+</header>
+
+<main>
+  <div id="left">
+    <div id="iframeArea"></div>
+  </div>
+</main>
+
+<div id="overlay">Opening in new tab…</div>
+
+<script>
+/*
+ Online-ready mini browser:
+ - Tabs (each has an iframe)
+ - Tries to load URL in iframe
+ - If site blocks embedding (or is in alwaysPopout), opens a new browser tab instead
+ - Works when hosted over HTTPS (required for many web features)
+*/
+
+// small list of domains we always pop-out (add/remove as needed)
+const alwaysPopout = new Set([
+  'tiktok.com','www.tiktok.com',
+  'discord.com','www.discord.com',
+  'youtube.com','www.youtube.com',
+  'reddit.com','www.reddit.com',
+  'snapchat.com','www.snapchat.com',
+  'google.com','accounts.google.com'
+]);
+
+const tabs = [];
+let activeTab = null;
+const tabsEl = document.getElementById('tabs');
+const iframeArea = document.getElementById('iframeArea');
+const newTabBtn = document.getElementById('newTab');
+const urlInput = document.getElementById('url');
+const goBtn = document.getElementById('go');
+const popoutBtn = document.getElementById('popout');
+const overlay = document.getElementById('overlay');
+const backBtn = document.getElementById('back'), forwardBtn = document.getElementById('forward'), reloadBtn = document.getElementById('reload');
+
+function showOverlay(msg='Opening in new tab…'){ overlay.textContent = msg; overlay.style.display='block'; }
+function hideOverlay(){ overlay.style.display='none'; }
+
+function normalizeUrl(raw){
+  if(!raw) return '';
+  raw = raw.trim();
+  if(!/^https?:\/\//i.test(raw)) raw = 'https://' + raw;
+  try { return new URL(raw).href; } catch(e) { return ''; }
+}
+function hostnameOf(u){ try { return (new URL(u)).hostname } catch(e){ return '' } }
+
+function createTab(initial='about:blank'){
+  const id = 'tab-'+Date.now();
+  const btn = document.createElement('div'); btn.className='tab'; btn.textContent = 'New Tab';
+  const close = document.createElement('button'); close.className='close'; close.textContent='✕'; close.onclick=e=>{ e.stopPropagation(); closeTab(id); };
+  btn.appendChild(close);
+  btn.onclick = ()=> activateTab(id);
+  tabsEl.insertBefore(btn, newTabBtn);
+
+  const iframe = document.createElement('iframe');
+  iframe.sandbox = "allow-scripts allow-forms allow-same-origin";
+  iframe.src = initial;
+  iframe.style.display = 'none';
+  iframeArea.appendChild(iframe);
+
+  iframe.addEventListener('load', ()=>{
+    try {
+      // try to read same-origin title
+      const t = iframe.contentDocument && iframe.contentDocument.querySelector('title');
+      if(t && t.textContent) btn.firstChild.textContent = t.textContent;
+      else btn.firstChild.textContent = hostnameOf(iframe.src) || 'Tab';
+    } catch(e){
+      // cross-origin: use hostname
+      btn.firstChild.textContent = hostnameOf(iframe.src) || 'Tab';
+    }
+  });
+
+  const obj = { id, btn, iframe, url: initial };
+  tabs.push(obj);
+  activateTab(id);
+  return obj;
+}
+function activateTab(id){
+  tabs.forEach(t=>{ t.btn.classList.remove('active'); t.iframe.style.display='none'; });
+  const tab = tabs.find(t=>t.id===id);
+  if(!tab) return;
+  tab.btn.classList.add('active');
+  tab.iframe.style.display = 'block';
+  activeTab = tab;
+  urlInput.value = tab.url === 'about:blank' ? '' : tab.url;
+}
+function closeTab(id){
+  const i = tabs.findIndex(t=>t.id===id);
+  if(i === -1) return;
+  const t = tabs[i];
+  iframeArea.removeChild(t.iframe);
+  tabsEl.removeChild(t.btn);
+  tabs.splice(i,1);
+  if(tabs.length) activateTab(tabs[Math.max(0,i-1)].id); else createTab('about:blank');
+}
+
+function openInNewTab(u){
+  showOverlay();
+  setTimeout(()=>{ window.open(u, '_blank', 'noopener'); setTimeout(hideOverlay,900); }, 150);
+}
+
+function tryLoadInIframe(url){
+  if(!activeTab) createTab();
+  if(!url) return;
+  const host = hostnameOf(url);
+  if(host && (alwaysPopout.has(host) || Array.from(alwaysPopout).some(d => host === d || host.endsWith('.' + d)))){
+    // known blocked site: open externally
+    openInNewTab(url);
+    return;
+  }
+
+  // attempt loading in iframe, fallback if it doesn't load quickly
+  let loaded = false;
+  const iframe = activeTab.iframe;
+
+  function cleanHandlers(){
+    iframe.removeEventListener('load', onLoad);
+    iframe.removeEventListener('error', onErr);
+  }
+  function onLoad(){
+    loaded = true;
+    cleanHandlers();
+    activeTab.url = url;
+    hideOverlay();
+  }
+  function onErr(){
+    cleanHandlers();
+    if(!loaded) openInNewTab(url);
+  }
+
+  iframe.addEventListener('load', onLoad);
+  iframe.addEventListener('error', onErr);
+
+  // timeout: assume blocked if not loaded in 1200ms
+  const t = setTimeout(()=>{
+    if(!loaded){
+      cleanHandlers();
+      openInNewTab(url);
+    }
+    clearTimeout(t);
+  }, 1200);
+
+  try { iframe.src = url; } catch(e){ cleanHandlers(); openInNewTab(url); }
+}
+
+// controls
+newTabBtn.addEventListener('click', ()=> createTab('about:blank'));
+goBtn.addEventListener('click', ()=> {
+  const raw = urlInput.value;
+  const u = normalizeUrl(raw);
+  tryLoadInIframe(u);
+});
+urlInput.addEventListener('keydown', e=>{ if(e.key === 'Enter') goBtn.click(); });
+popoutBtn.addEventListener('click', ()=> { if(activeTab) openInNewTab(activeTab.url || urlInput.value); });
+
+backBtn.addEventListener('click', ()=> { try{ activeTab.iframe.contentWindow.history.back(); }catch(e){} });
+forwardBtn.addEventListener('click', ()=> { try{ activeTab.iframe.contentWindow.history.forward(); }catch(e){} });
+reloadBtn.addEventListener('click', ()=> { try{ activeTab.iframe.contentWindow.location.reload(); }catch(e){ if(activeTab) activeTab.iframe.src = activeTab.iframe.src; } });
+
+// keyboard
+document.addEventListener('keydown', e=>{
+  if(e.ctrlKey && e.key.toLowerCase()==='t'){ e.preventDefault(); createTab('about:blank'); }
+  if(e.ctrlKey && e.key.toLowerCase()==='w'){ e.preventDefault(); if(activeTab) closeTab(activeTab.id); }
+  if(e.ctrlKey && e.key.toLowerCase()==='l'){ e.preventDefault(); urlInput.focus(); urlInput.select(); }
+});
+
+// start with one tab
+createTab('about:blank');
+</script>
+</body>
+</html>
